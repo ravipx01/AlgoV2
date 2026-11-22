@@ -1,4 +1,4 @@
-# 113 — momentum_atr: TURN100 universe switch (implementation, NOT YET DEPLOYED at time of writing)
+# 113 — momentum_atr: TURN100 universe switch (DEPLOYED 2026-11-23 00:2x IST, flag ON)
 
 Date: 2026-11-23. Requested by the user ("make live"), scope confirmed: universe only;
 rules, allocation (main: 55%) and everything else unchanged. User explicitly overrode the
@@ -43,6 +43,9 @@ backtest average with −24% worst month, not a promise. At main's 55% allocatio
 ## Rollback
 Set `MOMENTUM_ATR_UNIVERSE_MODE=static` in the server `.env` (back up first); effective at the next 08:50
 precompute. No code revert needed. Held names stay scored either way.
+
+## Deployment record (2026-11-23)
+Commit `12585af` pushed to origin/main (fast-forward; also carried the pre-existing local commit 34c7a60, EC2 schedule script). Server `git pull --ff-only` -> `12585af`, tracked tree clean. `.env` backed up as `.env.bak_20261123_001937_turn100`; `MOMENTUM_ATR_UNIVERSE_MODE=turn100` appended (CAPITAL_ALLOCATION_PCT=0.55 unchanged). Server checks: 8 non-parity tests pass; flag OFF -> 522 names; flag ON -> 100 names (HDFCBANK, RELIANCE, ICICIBANK, BSE, INFY, BHARTIARTL ...), snapshot `data/turn100_snapshots/turn100_2026-10-30.json` written. First live use: 08:50 IST precompute on 2026-11-23.
 
 ## Not tested
 A full precompute run in turn100 mode against the live broker feed (it writes today's `daily_ranking`); first
