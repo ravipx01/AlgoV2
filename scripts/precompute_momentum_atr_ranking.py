@@ -120,10 +120,10 @@ def main() -> int:
     get_and_reset_stall_count()  # clear any count left over from a prior run/import
 
     try:
-        from data.universe import get_all_symbols
         from momentum_atr.scoring import build_ranking_inputs
+        from momentum_atr.universe_turn import select_universe
 
-        symbols = get_all_symbols()
+        symbols = select_universe(today)   # "static" (default) or "turn100" -- config.settings
         held = [p.symbol for p in repo.load_positions("OPEN")]
         logger.info("[momentum_atr] scoring %d universe symbols + %d holdings...", len(symbols), len(held))
         ranked, closes, held_report = build_ranking_inputs(symbols, held)

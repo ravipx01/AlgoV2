@@ -310,6 +310,14 @@ RESERVE_SYMBOLS = [s.strip() for s in os.getenv("RESERVE_SYMBOLS", "LIQUIDBEES.N
 # -37.6, passed the full pre-registered gate. Not yet confirmed on live data.
 # Set MOMENTUM_ATR_SMA200_FILTER=false in .env to revert without a code change.
 MOMENTUM_ATR_SMA200_FILTER = os.getenv("MOMENTUM_ATR_SMA200_FILTER", "true").strip().lower() in ("1", "true", "yes", "on")
+# Universe selection (docs/86, docs/112). "static" = data.universe.get_all_symbols() (the
+# ~520-name list; today's behaviour, DEFAULT). "turn100" = top MOMENTUM_ATR_TURN_N names by
+# 126-session median turnover, rebuilt each calendar month from the previous month-end close
+# (momentum_atr/universe_turn.py). Research: point-in-time live-520 ~3% CAGR vs top-100 ~33%
+# (survivorship-flattered, 100% invested); not confirmed on live data. Revert with
+# MOMENTUM_ATR_UNIVERSE_MODE=static in .env -- no code change needed.
+MOMENTUM_ATR_UNIVERSE_MODE = os.getenv("MOMENTUM_ATR_UNIVERSE_MODE", "static").strip().lower()
+MOMENTUM_ATR_TURN_N = int(os.getenv("MOMENTUM_ATR_TURN_N", "100"))
 # Portfolio construction v2 (2026-10-14). Replay 2022-11..2026-10 on the 153
 # research list: 3 names/rank-3 exit/swap on = 78.0% CAGR, -39.2% MDD;
 # 5 names/keep-rank 10/swap off/DD scaling = 88.5%, -27.2%. The 88.5% is a
