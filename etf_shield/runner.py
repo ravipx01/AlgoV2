@@ -11,10 +11,10 @@ import yfinance as yf
 
 from broker.base import BaseBroker, OrderRequest, OrderResult, OrderSide, OrderStatus, OrderType
 from etf_shield.strategy import (
-    DEFAULT_MIN_TRADE_VALUE,
+    LOWVOL_SYMBOL,
     NIFTY_SYMBOL,
+    PROFILES,
     SMA_WINDOW,
-    TARGET_ASSETS,
     PlannedOrder,
     compute_target_weights,
     plan_buys_for_cash,
@@ -24,6 +24,7 @@ from etf_shield.strategy import (
 logger = logging.getLogger("ETFShield")
 DB_PATH = os.getenv("ETF_SHIELD_DB_PATH", os.path.join("db", "etf_shield.db"))
 HARD_DD_ALERT_PCT = float(os.getenv("ETF_SHIELD_HARD_DD_PCT", "0.15"))
+DEFAULT_PROFILE = os.getenv("ETF_SHIELD_PROFILE", "standard_5etf")
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -155,19 +156,19 @@ def _execute_order(broker: BaseBroker, order: PlannedOrder, poll_wait: float = 1
     }
 
 
-def _read_broker_etf_state(broker: BaseBroker):
+def _read_broker_etf_state(broker: BaseBroker, assets: tuple):
     cash = broker.get_available_cash_or_none()
     holdings_list = broker.get_net_holdings_or_none()
     if cash is None or holdings_list is None:
         return None, None, None, "BROKER_DATA_UNAVAILABLE"
 
-    etf_holdings: Dict[str, int] = {s: 0 for s in TARGET_ASSETS}
+    etf_holdings: Dict[str, int] = {s: 0 for s in assets}
     for h in holdings_list:
         if h.symbol in etf_holdings and h.quantity > 0:
             etf_holdings[h.symbol] = int(h.quantity)
 
     prices: Dict[str, float] = {}
-    for sym in TARGET_ASSETS:
+    for sym in assets:
         ltp = broker.get_ltp(sym)
         if not ltp or ltp <= 0:
             return None, None, None, f"INVALID_LTP_{sym}"
@@ -184,6 +185,7 @@ def run_rebalance(
     nifty_closes: Optional[List[float]] = None,
     db_path: str = DB_PATH,
     poll_wait: float = 1.0,
+    profile: Optional[str] = None,
 ) -> dict:
     """Monthly full rebalance + intra-month settled-cash top-up.
 
@@ -191,19 +193,27 @@ def run_rebalance(
       re-reads settled broker cash to respect Upstox T+1 80% EPI margin holds,
       then places BUYs strictly within settled cash).
     - On other days in the same month: deploys newly settled/deposited cash
-      when available broker cash >= DEFAULT_MIN_TRADE_VALUE (else clean no-op).
+      when available broker cash >= profile min_trade_value (else clean no-op).
     """
     init_db(db_path)
 
-    closes = nifty_closes if nifty_closes is not None else fetch_nifty_closes(today)
-    weights = compute_target_weights(closes)
-    regime = "BULL" if weights[NIFTY_SYMBOL] > 0.15 else "DEFENSIVE"
+    prof_name = profile or os.getenv("ETF_SHIELD_PROFILE", DEFAULT_PROFILE)
+    if prof_name not in PROFILES:
+        return {"aborted": True, "reason": f"UNKNOWN_PROFILE_{prof_name}"}
+    prof = PROFILES[prof_name]
+    assets = prof["assets"]
+    drift_band = prof["drift_band"]
+    min_trade_value = prof["min_trade_value"]
 
-    cash, etf_holdings, prices, err = _read_broker_etf_state(broker)
+    closes = nifty_closes if nifty_closes is not None else fetch_nifty_closes(today)
+    weights = compute_target_weights(closes, profile=prof_name)
+    regime = "BULL" if weights == prof["bull"] else "DEFENSIVE"
+
+    cash, etf_holdings, prices, err = _read_broker_etf_state(broker, assets)
     if err:
         return {"aborted": True, "reason": err}
 
-    invested = sum(etf_holdings[s] * prices[s] for s in TARGET_ASSETS)
+    invested = sum(etf_holdings[s] * prices[s] for s in assets)
     total_etf_capital = cash + invested
     prev_peak = _get_peak_equity(db_path)
     peak = max(prev_peak, total_etf_capital)
@@ -216,18 +226,23 @@ def run_rebalance(
     cur_ym = today.strftime("%Y-%m")
     is_monthly_due = force or (last_live_rebalance_month(db_path) != cur_ym)
 
-    if not is_monthly_due and cash < DEFAULT_MIN_TRADE_VALUE:
+    if not is_monthly_due and cash < min_trade_value:
         return {
             "date": today.isoformat(),
             "skipped": True,
             "reason": f"already_rebalanced_{cur_ym}_and_cash_below_min ({cash:.0f})",
             "regime": regime,
+            "profile": prof_name,
             "total_etf_capital": round(total_etf_capital, 2),
         }
 
     executed = []
     if is_monthly_due:
-        plan = plan_rebalance(cash, etf_holdings, prices, weights, emergency_halt_equity=emergency_halt)
+        plan = plan_rebalance(
+            cash, etf_holdings, prices, weights,
+            drift_band=drift_band, min_trade_value=min_trade_value,
+            emergency_halt_equity=emergency_halt,
+        )
         sells = plan["sells"]
         if dry_run:
             orders = plan["orders"]
@@ -235,11 +250,12 @@ def run_rebalance(
         else:
             for o in sells:
                 executed.append(_execute_order(broker, o, poll_wait=poll_wait))
-            cash_after, holdings_after, prices_after, err2 = _read_broker_etf_state(broker)
+            cash_after, holdings_after, prices_after, err2 = _read_broker_etf_state(broker, assets)
             if err2:
                 return {"aborted": True, "reason": f"POST_SELL_{err2}", "executed": executed}
             buys = plan_buys_for_cash(
                 cash_after, holdings_after, prices_after, weights,
+                drift_band=drift_band, min_trade_value=min_trade_value,
                 emergency_halt_equity=emergency_halt,
             )
             for o in buys:
@@ -250,7 +266,7 @@ def run_rebalance(
     else:
         buys = plan_buys_for_cash(
             cash, etf_holdings, prices, weights, drift_band=0.05,
-            emergency_halt_equity=emergency_halt,
+            min_trade_value=min_trade_value, emergency_halt_equity=emergency_halt,
         )
         orders = buys
         if not orders:
@@ -259,6 +275,7 @@ def run_rebalance(
                 "skipped": True,
                 "reason": "no_topup_orders_needed",
                 "regime": regime,
+                "profile": prof_name,
                 "total_etf_capital": round(total_etf_capital, 2),
             }
         mode_label = "DRY_RUN_TOPUP" if dry_run else "LIVE_TOPUP"

@@ -221,3 +221,20 @@ def test_rejected_order_does_not_lock_month(tmp_path, monkeypatch):
     assert res["mode"] == "LIVE_REBALANCE_PARTIAL"
     from etf_shield.runner import last_live_rebalance_month
     assert last_live_rebalance_month(db) is None
+
+
+def test_small_3etf_profile_for_7400_capital(tmp_path, monkeypatch):
+    monkeypatch.setattr("etf_shield.runner._notify", lambda msg: None)
+    db = str(tmp_path / "shield_small.db")
+    broker = _MockBroker(cash=7_400.0)
+    broker.holdings_qty = {}
+    closes = [100.0] * 199 + [105.0]
+    res = run_rebalance(
+        broker, date(2026, 11, 27), dry_run=True, nifty_closes=closes,
+        db_path=db, poll_wait=0, profile="small_3etf",
+    )
+    syms = {o["symbol"] for o in res["orders"]}
+    assert syms == {LOWVOL_SYMBOL, GOLD_SYMBOL, LIQUID_SYMBOL}
+    assert res["target_weights"][LOWVOL_SYMBOL] == 0.40
+    assert res["target_weights"][GOLD_SYMBOL] == 0.35
+    assert res["target_weights"][LIQUID_SYMBOL] == 0.25

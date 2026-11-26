@@ -2,7 +2,10 @@
 from dataclasses import dataclass
 from typing import Dict, List, Sequence
 
-from charges.calculator import buy_charges, sell_charges
+try:
+    from charges.calculator import buy_charges, sell_charges
+except ImportError:  # standalone ~/momentum_atr compatibility
+    from matr.charges import buy_charges, sell_charges
 
 NIFTY_SYMBOL = "NIFTYBEES.NS"
 LOWVOL_SYMBOL = "LOWVOLIETF.NS"
@@ -17,6 +20,23 @@ TARGET_ASSETS = (
     GILT_SYMBOL,
     LIQUID_SYMBOL,
 )
+
+PROFILES = {
+    "standard_5etf": {
+        "assets": TARGET_ASSETS,
+        "bull": {NIFTY_SYMBOL: 0.20, LOWVOL_SYMBOL: 0.20, GOLD_SYMBOL: 0.25, GILT_SYMBOL: 0.20, LIQUID_SYMBOL: 0.15},
+        "defensive": {NIFTY_SYMBOL: 0.10, LOWVOL_SYMBOL: 0.10, GOLD_SYMBOL: 0.25, GILT_SYMBOL: 0.20, LIQUID_SYMBOL: 0.35},
+        "drift_band": 0.20,
+        "min_trade_value": 2500.0,
+    },
+    "small_3etf": {
+        "assets": (LOWVOL_SYMBOL, GOLD_SYMBOL, LIQUID_SYMBOL),
+        "bull": {LOWVOL_SYMBOL: 0.40, GOLD_SYMBOL: 0.35, LIQUID_SYMBOL: 0.25},
+        "defensive": {LOWVOL_SYMBOL: 0.20, GOLD_SYMBOL: 0.35, LIQUID_SYMBOL: 0.45},
+        "drift_band": 0.35,
+        "min_trade_value": 700.0,
+    },
+}
 
 SMA_WINDOW = 200
 DEFAULT_DRIFT_BAND = 0.20
@@ -35,12 +55,14 @@ class PlannedOrder:
     reason: str
 
 
-def compute_target_weights(nifty_closes: Sequence[float], sma_window: int = SMA_WINDOW) -> Dict[str, float]:
-    """Compute AW_LOWVOL_TREND_HALVE target weights from NIFTYBEES.NS closes.
-
-    When NIFTYBEES close > SMA(200): 20% NIFTYBEES + 20% LOWVOLIETF + 25% GOLDBEES + 20% LTGILTBEES + 15% LIQUIDBEES.
-    When close <= SMA(200): equity halves to 10% + 10%, moving 20% into LIQUIDBEES (35%).
-    """
+def compute_target_weights(
+    nifty_closes: Sequence[float],
+    sma_window: int = SMA_WINDOW,
+    profile: str = "standard_5etf",
+) -> Dict[str, float]:
+    """Compute target weights from NIFTYBEES.NS closes for the selected profile."""
+    if profile not in PROFILES:
+        raise ValueError(f"Unknown ETF Shield profile: {profile}")
     if len(nifty_closes) < sma_window:
         raise ValueError(f"Need at least {sma_window} closes for SMA{sma_window}, got {len(nifty_closes)}")
     window = [float(x) for x in nifty_closes[-sma_window:]]
@@ -48,15 +70,7 @@ def compute_target_weights(nifty_closes: Sequence[float], sma_window: int = SMA_
         raise ValueError("Invalid non-positive close in NIFTYBEES history")
     sma = sum(window) / sma_window
     bull = window[-1] > sma
-    eq_each = 0.20 if bull else 0.10
-    liq = 0.15 if bull else 0.35
-    return {
-        NIFTY_SYMBOL: eq_each,
-        LOWVOL_SYMBOL: eq_each,
-        GOLD_SYMBOL: 0.25,
-        GILT_SYMBOL: 0.20,
-        LIQUID_SYMBOL: liq,
-    }
+    return dict(PROFILES[profile]["bull" if bull else "defensive"])
 
 
 def plan_buys_for_cash(
@@ -74,8 +88,9 @@ def plan_buys_for_cash(
     Used both after SELLs settle (Phase 2 of monthly rebalance) and on intra-month
     cash-deployment runs (when T+1 proceeds or fresh deposits arrive).
     """
-    clean_holdings = {s: max(0, int(etf_holdings.get(s, 0))) for s in TARGET_ASSETS}
-    invested = sum(clean_holdings[s] * prices[s] for s in TARGET_ASSETS)
+    assets = tuple(target_weights.keys())
+    clean_holdings = {s: max(0, int(etf_holdings.get(s, 0))) for s in assets}
+    invested = sum(clean_holdings[s] * prices[s] for s in assets)
     total_capital = max(0.0, float(available_cash)) + invested
     if total_capital <= 0:
         return []
@@ -83,7 +98,7 @@ def plan_buys_for_cash(
     working_qty = dict(clean_holdings)
     projected_cash = float(available_cash)
     buys: List[PlannedOrder] = []
-    non_liquid = [s for s in TARGET_ASSETS if s != LIQUID_SYMBOL]
+    non_liquid = [s for s in assets if s != LIQUID_SYMBOL]
 
     needs = []
     for sym in non_liquid:
@@ -195,13 +210,14 @@ def plan_rebalance(
     Only considers symbols in TARGET_ASSETS so unrelated open equity positions
     are never touched or double-counted in the budget.
     """
-    for sym in TARGET_ASSETS:
+    assets = tuple(target_weights.keys())
+    for sym in assets:
         px = prices.get(sym, 0.0)
         if px <= 0:
             raise ValueError(f"Missing/invalid live price for {sym}: {px}")
 
-    clean_holdings = {s: max(0, int(etf_holdings.get(s, 0))) for s in TARGET_ASSETS}
-    invested = sum(clean_holdings[s] * prices[s] for s in TARGET_ASSETS)
+    clean_holdings = {s: max(0, int(etf_holdings.get(s, 0))) for s in assets}
+    invested = sum(clean_holdings[s] * prices[s] for s in assets)
     total_etf_capital = max(0.0, float(broker_cash)) + invested
     if total_etf_capital <= 0:
         return {"total_capital": 0.0, "sells": [], "buys": [], "orders": [], "projected_cash": broker_cash}
@@ -210,7 +226,7 @@ def plan_rebalance(
     projected_cash = float(broker_cash)
     working_qty = dict(clean_holdings)
 
-    for sym in TARGET_ASSETS:
+    for sym in assets:
         w = float(target_weights.get(sym, 0.0))
         px = prices[sym]
         cur_val = working_qty[sym] * px
@@ -254,6 +270,6 @@ def plan_rebalance(
         "orders": sells + buys,
         "projected_cash": round(projected_cash, 2),
         "projected_weights": {
-            s: round((working_qty[s] * prices[s]) / total_etf_capital, 4) for s in TARGET_ASSETS
+            s: round((working_qty[s] * prices[s]) / total_etf_capital, 4) for s in assets
         },
     }
