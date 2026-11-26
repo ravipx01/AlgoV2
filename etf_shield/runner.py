@@ -9,7 +9,7 @@ from typing import Dict, List, Optional
 
 import yfinance as yf
 
-from broker.base import BaseBroker, OrderRequest, OrderSide, OrderStatus, OrderType
+from broker.base import BaseBroker, OrderRequest, OrderResult, OrderSide, OrderStatus, OrderType
 from etf_shield.strategy import (
     DEFAULT_MIN_TRADE_VALUE,
     NIFTY_SYMBOL,
@@ -24,6 +24,10 @@ from etf_shield.strategy import (
 logger = logging.getLogger("ETFShield")
 DB_PATH = os.getenv("ETF_SHIELD_DB_PATH", os.path.join("db", "etf_shield.db"))
 HARD_DD_ALERT_PCT = float(os.getenv("ETF_SHIELD_HARD_DD_PCT", "0.15"))
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    return os.getenv(name, str(default)).strip().lower() in ("1", "true", "yes", "on")
 
 
 def init_db(db_path: str = DB_PATH) -> None:
@@ -115,15 +119,27 @@ def _execute_order(broker: BaseBroker, order: PlannedOrder, poll_wait: float = 1
     )
     res = broker.place_order(req)
     status = res.status
-    # Brief poll if initial response is pending/open so broker cash reflects fill
+    filled_qty = res.filled_qty
+    avg_price = res.avg_price
+
     if status in (OrderStatus.PENDING, OrderStatus.OPEN, OrderStatus.UNKNOWN) and res.order_id:
         for _ in range(5):
             if poll_wait > 0:
                 time.sleep(poll_wait)
             try:
                 st = broker.get_order_status(res.order_id)
-                if isinstance(st, OrderStatus):
+                if isinstance(st, OrderResult):
+                    status = st.status
+                    filled_qty = st.filled_qty
+                    avg_price = st.avg_price
+                elif isinstance(st, OrderStatus):
                     status = st
+                if status == OrderStatus.UNKNOWN and hasattr(broker, "find_order_in_book"):
+                    book_res = broker.find_order_in_book(res.order_id)
+                    if isinstance(book_res, OrderResult):
+                        status = book_res.status
+                        filled_qty = book_res.filled_qty
+                        avg_price = book_res.avg_price
                 if status in (OrderStatus.COMPLETE, OrderStatus.REJECTED, OrderStatus.CANCELLED):
                     break
             except Exception:
@@ -134,8 +150,8 @@ def _execute_order(broker: BaseBroker, order: PlannedOrder, poll_wait: float = 1
         "qty": order.quantity,
         "order_id": res.order_id,
         "status": status.value if isinstance(status, OrderStatus) else str(status),
-        "filled_qty": res.filled_qty,
-        "avg_price": res.avg_price,
+        "filled_qty": filled_qty,
+        "avg_price": avg_price,
     }
 
 
@@ -192,7 +208,10 @@ def run_rebalance(
     prev_peak = _get_peak_equity(db_path)
     peak = max(prev_peak, total_etf_capital)
     dd = (peak - total_etf_capital) / peak if peak > 0 else 0.0
-    emergency_halt = dd >= HARD_DD_ALERT_PCT
+    dd_alert = dd >= HARD_DD_ALERT_PCT
+    emergency_halt = _env_flag("ETF_SHIELD_HALT_EQUITY", False) or (
+        dd_alert and _env_flag("ETF_SHIELD_AUTO_HALT", False)
+    )
 
     cur_ym = today.strftime("%Y-%m")
     is_monthly_due = force or (last_live_rebalance_month(db_path) != cur_ym)
@@ -216,7 +235,6 @@ def run_rebalance(
         else:
             for o in sells:
                 executed.append(_execute_order(broker, o, poll_wait=poll_wait))
-            # Re-read broker cash & holdings after SELLs so T+1 margin holds cannot cause BUY rejections
             cash_after, holdings_after, prices_after, err2 = _read_broker_etf_state(broker)
             if err2:
                 return {"aborted": True, "reason": f"POST_SELL_{err2}", "executed": executed}
@@ -227,9 +245,9 @@ def run_rebalance(
             for o in buys:
                 executed.append(_execute_order(broker, o, poll_wait=poll_wait))
             orders = sells + buys
-            mode_label = "LIVE_REBALANCE"
+            any_failed = any(ex["status"] in ("REJECTED", "CANCELLED") for ex in executed)
+            mode_label = "LIVE_REBALANCE_PARTIAL" if any_failed else "LIVE_REBALANCE"
     else:
-        # Intra-month settled-cash or fresh-deposit deployment (BUY-only, tight 5% drift band)
         buys = plan_buys_for_cash(
             cash, etf_holdings, prices, weights, drift_band=0.05,
             emergency_halt_equity=emergency_halt,
@@ -254,10 +272,13 @@ def run_rebalance(
             f"<b>ETF Shield [{mode_label}] -- {today}</b>",
             f"Regime: <b>{regime}</b> | Capital: Rs.{total_etf_capital:,.0f} | Cash: Rs.{cash:,.0f}",
         ]
-        if emergency_halt:
-            lines.append(f"⚠️ HARD DD GUARD: {dd * 100:.1f}% >= {HARD_DD_ALERT_PCT * 100:.0f}% -- equity BUYs paused")
+        if dd_alert:
+            lines.append(
+                f"⚠️ DD ALERT: {dd * 100:.1f}% from peak Rs.{peak:,.0f} "
+                f"({'equity BUYs paused' if emergency_halt else 'verify if withdrawal vs market drop'})"
+            )
         for ex in executed:
-            lines.append(f"- {ex['side']} {ex['qty']} {ex['symbol']} ({ex['status']})")
+            lines.append(f"- {ex['side']} {ex['qty']} {ex['symbol']} ({ex['status']} @ {ex['avg_price']})")
         _notify("\n".join(lines))
 
     conn = sqlite3.connect(db_path)

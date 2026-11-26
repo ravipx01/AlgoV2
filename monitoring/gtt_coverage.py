@@ -82,9 +82,15 @@ def check() -> int:
         logger.warning("Could not load momentum_atr positions (DB not initialised?): %s", e)
         momentum_atr_syms = set()
 
+    from config.settings import MAIN_STRATEGY_LIVE_TRADING_ENABLED, RESERVE_SYMBOLS
+    reserve = set(RESERVE_SYMBOLS) if not MAIN_STRATEGY_LIVE_TRADING_ENABLED else set()
+
     naked = []
     for pos in holdings:
         if pos.quantity <= 0 or pos.symbol not in protected:
+            continue
+        if pos.symbol in reserve:
+            logger.info("Skipping naked-check for %s -- in RESERVE_SYMBOLS while MAIN is paper-only.", pos.symbol)
             continue
         if pos.symbol in momentum_atr_syms:
             logger.info("Skipping naked-check for %s -- also held by momentum_atr (fungibility).", pos.symbol)

@@ -156,3 +156,68 @@ def test_runner_settled_cash_rebalance_and_intra_month_topup(tmp_path, monkeypat
     topup = run_rebalance(broker, date(2026, 11, 30), dry_run=False, nifty_closes=closes, db_path=db, poll_wait=0)
     assert topup["mode"] == "LIVE_TOPUP"
     assert all(o["side"] == "BUY" for o in topup["orders"])
+
+
+def test_order_status_returns_order_result_and_unknown_falls_back_to_book(tmp_path, monkeypatch):
+    monkeypatch.setattr("etf_shield.runner._notify", lambda msg: None)
+    db = str(tmp_path / "shield2.db")
+
+    class _RealisticUpstoxMock(_MockBroker):
+        def place_order(self, req):
+            super().place_order(req)
+            # UpstoxBroker.place_order returns OPEN with filled_qty=0 initially
+            return OrderResult(
+                order_id=f"UP-{len(self.placed)}",
+                status=OrderStatus.OPEN,
+                symbol=req.symbol,
+                side=req.side,
+                requested_qty=req.quantity,
+                filled_qty=0,
+                avg_price=0.0,
+            )
+
+        def get_order_status(self, order_id):
+            # Simulate 404 UNKNOWN on first order, OrderResult(COMPLETE) on others
+            if order_id == "UP-1":
+                return OrderResult(order_id=order_id, status=OrderStatus.UNKNOWN, symbol="", side=None, requested_qty=0)
+            req = self.placed[int(order_id.split("-")[1]) - 1]
+            return OrderResult(
+                order_id=order_id, status=OrderStatus.COMPLETE, symbol=req.symbol,
+                side=req.side, requested_qty=req.quantity, filled_qty=req.quantity,
+                avg_price=self.get_ltp(req.symbol),
+            )
+
+        def find_order_in_book(self, order_id):
+            req = self.placed[int(order_id.split("-")[1]) - 1]
+            return OrderResult(
+                order_id=order_id, status=OrderStatus.COMPLETE, symbol=req.symbol,
+                side=req.side, requested_qty=req.quantity, filled_qty=req.quantity,
+                avg_price=self.get_ltp(req.symbol),
+            )
+
+    broker = _RealisticUpstoxMock(cash=27_000.0)
+    closes = [100.0] * 199 + [105.0]
+    res = run_rebalance(broker, date(2026, 11, 27), dry_run=False, nifty_closes=closes, db_path=db, poll_wait=0)
+    assert res["mode"] == "LIVE_REBALANCE"
+    assert all(ex["status"] == "COMPLETE" and ex["filled_qty"] > 0 for ex in res["executed"])
+
+
+def test_rejected_order_does_not_lock_month(tmp_path, monkeypatch):
+    monkeypatch.setattr("etf_shield.runner._notify", lambda msg: None)
+    db = str(tmp_path / "shield3.db")
+
+    class _RejectingBroker(_MockBroker):
+        def place_order(self, req):
+            super().place_order(req)
+            return OrderResult(
+                order_id="", status=OrderStatus.REJECTED,
+                symbol=req.symbol, side=req.side, requested_qty=req.quantity,
+                rejection_reason="margin",
+            )
+
+    broker = _RejectingBroker(cash=27_000.0)
+    closes = [100.0] * 199 + [105.0]
+    res = run_rebalance(broker, date(2026, 11, 27), dry_run=False, nifty_closes=closes, db_path=db, poll_wait=0)
+    assert res["mode"] == "LIVE_REBALANCE_PARTIAL"
+    from etf_shield.runner import last_live_rebalance_month
+    assert last_live_rebalance_month(db) is None

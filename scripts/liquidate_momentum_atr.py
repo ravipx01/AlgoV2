@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """One-shot safe liquidation of remaining open momentum_atr positions.
 
-Reuses momentum_atr.execution._execute_sell so fill confirmation, Upstox 404
-self-heal, charges, and momentum_atr.db trade/cash recording remain exact.
-Idempotent: if no positions are OPEN, exits 0 without placing any orders.
+Reuses momentum_atr.execution._execute_sell and resolve_pending_orders so fill
+confirmation, Upstox 404 self-heal, charges, and momentum_atr.db trade/cash
+recording remain exact. Idempotent: if no positions are OPEN, exits 0.
 """
 import argparse
 import logging
 import os
 import sys
+import time
 from datetime import date
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -21,11 +22,14 @@ logging.basicConfig(
 logger = logging.getLogger("LiquidateMomentumATR")
 
 
-def liquidate_open_positions(broker, dry_run: bool = True) -> dict:
+def liquidate_open_positions(broker, dry_run: bool = True, settle_wait: float = 5.0) -> dict:
     from db import momentum_atr_repo as repo
-    from momentum_atr.execution import _execute_sell, _live_prices
+    from momentum_atr.execution import _execute_sell, _live_prices, resolve_pending_orders
 
     repo.init_db()
+    if not dry_run and repo.load_pending_orders():
+        resolve_pending_orders(broker)
+
     positions = sorted(repo.load_positions("OPEN"), key=lambda p: p.id or 0)
     if not positions:
         logger.info("No OPEN momentum_atr positions -- nothing to liquidate.")
@@ -53,12 +57,21 @@ def liquidate_open_positions(broker, dry_run: bool = True) -> dict:
 
     if not dry_run:
         repo.update_state(cash=cash)
+        # If any sell went pending/404, give Upstox a moment and resolve cleanly
+        for _ in range(3):
+            if not repo.load_pending_orders():
+                break
+            if settle_wait > 0:
+                time.sleep(settle_wait)
+            resolve_pending_orders(broker)
+        state = repo.get_state()
+        cash = state.cash
+        remaining = repo.load_positions("OPEN")
         try:
             from notifications.telegram import send_message
             lines = [f"<b>momentum_atr retired -- {date.today()}</b>"]
             for s in sold:
                 lines.append(f"- SOLD {s['qty']} {s['symbol']} (net Rs.{s['proceeds']:,.2f})")
-            remaining = repo.load_positions("OPEN")
             lines.append(f"Remaining OPEN: {len(remaining)} | Ledger cash: Rs.{cash:,.2f}")
             send_message("\n".join(lines))
         except Exception as e:
