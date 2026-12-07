@@ -142,12 +142,20 @@ class TestExitConditions:
         assert ok is False
         assert reason == ""
 
-    def test_momentum_decay_exit_triggers(self):
+    def test_momentum_decay_exit_off_by_default(self):
+        # docs/126: default MOMENTUM_RSI=0 -> RSI exit disabled.
+        ok, reason = check_exit_conditions(_make_position(), 130.0, indicators={"rsi": 40})
+        assert ok is False
+        assert "MOMENTUM_DECAY" not in reason
+
+    def test_momentum_decay_exit_triggers(self, monkeypatch):
+        monkeypatch.setattr("strategy.exit.MOMENTUM_RSI_THRESHOLD", 50.0)
         ok, reason = check_exit_conditions(_make_position(), 130.0, indicators={"rsi": 40})
         assert ok is True
         assert "MOMENTUM_DECAY" in reason
 
-    def test_momentum_decay_exit_triggers_while_underwater(self):
+    def test_momentum_decay_exit_triggers_while_underwater(self, monkeypatch):
+        monkeypatch.setattr("strategy.exit.MOMENTUM_RSI_THRESHOLD", 50.0)
         # No profit gate — a deteriorating position exits regardless of P&L
         # (previously an underwater laggard had no exit path once price-based
         # stops were removed; docs/23_Assumption_Audit.md #24).

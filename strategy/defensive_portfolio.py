@@ -40,7 +40,8 @@ MIN_GOLDBEES_HOLD_DAYS  = int(os.getenv("MIN_GOLDBEES_HOLD_DAYS", "3"))
                               # can fire — prevents 1-day whipsaw (crash protect → same-day exit)
 
 BEAR_SWING_RS_THRESHOLD  = int(os.getenv("BEAR_SWING_RS_THRESHOLD", "60"))   # minimum RS rank; EMA50 filter is the real quality gate
-BEAR_SWING_SLOTS         = int(os.getenv("BEAR_SWING_SLOTS", "2"))            # max active swing positions during bear
+# docs/126 (2026-12-07): default 0 = bear-swing trading OFF. Set BEAR_SWING_SLOTS=2 to restore.
+BEAR_SWING_SLOTS         = int(os.getenv("BEAR_SWING_SLOTS", "0"))            # max active swing positions during bear
 
 ROTATION_ENABLED         = os.getenv("ROTATION_ENABLED", "1") == "1"         # rotate weakest position into stronger candidate
 ROTATE_EXIT_RS           = float(os.getenv("ROTATE_EXIT_RS", "55"))           # sell held position if RS drops below this

@@ -37,7 +37,8 @@ def update_trailing_stop(pos: Position, current_price: float, atr: float = 0, re
         pos.peak_price = current_price
     return pos
 
-MOMENTUM_RSI_THRESHOLD   = float(os.getenv("MOMENTUM_RSI",   "50"))
+# docs/126 (2026-12-07): default 0 = RSI momentum-decay exit OFF. Set MOMENTUM_RSI=50 to restore.
+MOMENTUM_RSI_THRESHOLD   = float(os.getenv("MOMENTUM_RSI",   "0"))
 
 # Profit-lock (test-only, off by default): trade_attribution 2026-07-14 found MFE
 # giveback rises monotonically with holding period (3.75% at 0-5d -> 10.56% at 60d+)
