@@ -29,7 +29,7 @@ from db.repository import (
 # real-world holding lineage. See sync_portfolio_with_broker, docs/30.
 RECENT_GAP_DAYS = 3
 from data.fetcher import fetch_all, fetch_index
-from data.universe import get_all_symbols, get_sector
+from data.universe import get_all_symbols, get_main_strategy_symbols, get_sector
 from indicators.composite import compute_all
 from strategy.signals import generate_signals
 from backtest.engine import _compute_sector_durability
@@ -473,7 +473,7 @@ def run(today: date = None, live_mode: bool = False, fund_injection: float = 0.0
         logger.info("Market regime: %s | BUY entries %s", regime, "ALLOWED" if market_bullish else "BLOCKED")
 
     # 5. Fetch stock data (include defensive symbols so they're available for prices)
-    symbols = list(dict.fromkeys(get_all_symbols() + ALL_DEFENSIVE_SYMBOLS))
+    symbols = list(dict.fromkeys(get_main_strategy_symbols() + ALL_DEFENSIVE_SYMBOLS))
 
     # Precompute/execute split (docs/59): fetch_all + RS + indicator calc is
     # provably T-1-close data regardless of what time it runs (Upstox never

@@ -26,7 +26,7 @@ from config.settings import (
     REPLACE_MIN_NEW_RS, REPLACE_MAX_HELD_RS, REPLACE_MIN_GAP, MIN_PROFIT_SOFT,
     MAX_NEW_TRADES_PER_DAY, DRAWDOWN_KILL_SWITCH_PCT, DD_THROTTLE_DISABLED_ENABLED,
     REGIME_SIZE_MULT_BEAR, REGIME_SIZE_MULT_BULL, REGIME_SIZE_MULT_STRONG_BULL,
-    MAIN_STRATEGY_PAPER_SINCE,
+    MAIN_STRATEGY_PAPER_SINCE, MAIN_STRATEGY_LIVE_SINCE,
 )
 from strategy.defensive_portfolio import (
     ROTATION_ENABLED, ROTATE_EXIT_RS, ROTATE_INTO_RS, ROTATE_MIN_GAP,
@@ -140,7 +140,11 @@ class PortfolioManager:
                 # Baseline Detection: If no snapshots exist, we use the current live value
                 # as our 'initial_capital' so P&L starts from zero for this session.
                 # Also reset peak_value to avoid false drawdown triggers on first run.
-                snapshots = repo.load_snapshots(limit=1)
+                # docs/128: live ledger starts at MAIN_STRATEGY_LIVE_SINCE; paper-era snapshots
+                # (stale peak, 100k initial_capital) must not count. The broker's portfolio value can
+                # read 0.0, so the baseline is the larger of it and real cash.
+                snapshots = [s for s in repo.load_snapshots() if s.date >= MAIN_STRATEGY_LIVE_SINCE]
+                live_pv = max(live_pv, self.cash)
                 if not snapshots and live_pv > 0:
                     # One-time bootstrap only (no snapshot history to derive a strategy-only
                     # baseline from yet) — uses broker-wide value same as before. Fine in
@@ -193,7 +197,8 @@ class PortfolioManager:
         # stale 2026-07-21 peak that predates the contamination window
         # entirely). Never remove this filter without re-verifying cash is
         # fully isolated for the whole history being included.
-        snapshots = [s for s in repo.load_snapshots() if s.date >= MAIN_STRATEGY_PAPER_SINCE]
+        _trusted_since = max(MAIN_STRATEGY_PAPER_SINCE, MAIN_STRATEGY_LIVE_SINCE) if self.broker else MAIN_STRATEGY_PAPER_SINCE
+        snapshots = [s for s in repo.load_snapshots() if s.date >= _trusted_since]
         # A row inside the trusted window above can still be a bookkeeping
         # correction, not real trading P&L (2026-09-07 GOLDBEES dedupe:
         # strategy_value dropped 54950.15->32811.16 same-day, no trade behind

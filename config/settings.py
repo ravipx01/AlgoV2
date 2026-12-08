@@ -342,7 +342,14 @@ MOMENTUM_ATR_DD_SCALE_MIN_FACTOR = float(os.getenv("MOMENTUM_ATR_DD_SCALE_MIN_FA
 # actual commit -- `git blame` always shows who authorized live main-strategy
 # trading and when. See main.py::cmd_run, checked before --live can do
 # anything, even before the broker connectivity audit.
-MAIN_STRATEGY_LIVE_TRADING_ENABLED = False
+# 2026-12-08: ENABLED by explicit user instruction ("make the live main strategy at 9:17,
+# use all amount available in account", docs/128). Runs main.py run --live at 09:17 IST.
+# Revert: set back to False in a commit (paper mode needs no other change).
+MAIN_STRATEGY_LIVE_TRADING_ENABLED = True
+
+# First date whose snapshots belong to the LIVE main-strategy ledger. Paper-era snapshots
+# (peak ~55k/initial 100k, virtual positions) must never feed live drawdown/peak logic.
+MAIN_STRATEGY_LIVE_SINCE = date(2026, 12, 9)
 
 # First date main's strategy_value snapshots are economically valid. Before
 # this, portfolio/manager.py:136 set self.cash from broker.get_available_cash()

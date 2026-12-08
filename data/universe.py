@@ -81,6 +81,16 @@ def get_all_symbols() -> List[str]:
     return ALL_SYMBOLS
 
 
+def get_main_strategy_symbols() -> List[str]:
+    """Universe the MAIN strategy scores/trades (docs/128). Default = the static watchlist only (the tested 504),
+    excluding the scanner's dynamic extras, which were never in the backtest. MAIN_UNIVERSE_STATIC_ONLY=0 restores
+    static + dynamic extras (get_all_symbols)."""
+    import os
+    if os.getenv("MAIN_UNIVERSE_STATIC_ONLY", "1") == "1":
+        return list(ALL_SYMBOLS)
+    return get_all_symbols()
+
+
 def get_all_symbols_as_of(as_of: _date) -> List[str]:
     """
     Point-in-time-correct symbol list for backtesting a specific historical

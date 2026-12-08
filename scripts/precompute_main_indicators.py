@@ -91,7 +91,7 @@ def main() -> int:
         return 0
 
     from data.fetcher import fetch_all, fetch_index, get_and_reset_stall_count
-    from data.universe import get_all_symbols
+    from data.universe import get_main_strategy_symbols
     from indicators.composite import compute_all
     from strategy.regime import detect_regime, is_buy_allowed, is_strong_bull, MIN_INDEX_CANDLES
     from strategy.relative_strength import compute_rs_for_all
@@ -114,7 +114,7 @@ def main() -> int:
             strong_bull = regime == "BULL" and is_strong_bull(index_df)
         logger.info("[main] Regime: %s | BUY entries %s", regime, "ALLOWED" if market_bullish else "BLOCKED")
 
-        symbols = list(dict.fromkeys(get_all_symbols() + ALL_DEFENSIVE_SYMBOLS))
+        symbols = list(dict.fromkeys(get_main_strategy_symbols() + ALL_DEFENSIVE_SYMBOLS))
         logger.info("[main] scoring %d universe symbols...", len(symbols))
         data = fetch_all(symbols, live_mode=True)
         stalls = get_and_reset_stall_count()
