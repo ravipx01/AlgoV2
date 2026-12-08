@@ -305,6 +305,20 @@ def sync_portfolio_with_broker(broker, today: date):
         # Every broker position is tracked now, regardless of IGNORE_SYMBOLS — origin
         # classification below (strategy vs manual) replaces symbol-list filtering. docs/30.
         live_positions = list(raw_live_positions)
+        # Sold-but-unsettled (T+1) ETF Shield lots still appear in the raw holdings list;
+        # drop them unless net holdings confirm they are really held. docs/128.
+        try:
+            from etf_shield.strategy import TARGET_ASSETS as _ETF_ASSETS
+            _net = broker.get_net_holdings_or_none()
+            if _net is not None:
+                _net_syms = {x.symbol for x in _net}
+                _stale = [x.symbol for x in live_positions
+                          if x.symbol in _ETF_ASSETS and x.symbol not in _net_syms]
+                if _stale:
+                    logger.info("[Sync] Ignoring sold/unsettled ETF lots: %s", _stale)
+                    live_positions = [x for x in live_positions if x.symbol not in _stale]
+        except Exception as e:  # never block the run on this filter
+            logger.warning("[Sync] unsettled-ETF filter skipped: %s", e)
         db_positions = {p.symbol: p for p in load_positions(status="OPEN")}
 
         if not live_positions and db_positions:
